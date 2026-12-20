@@ -5,10 +5,10 @@ Go library for decoding and encoding [Teltonika](https://teltonika-gps.com/) tra
 
 **Module path:** [`github.com/sappsys/teltonika`](https://github.com/sappsys/teltonika)
 
-**Latest release:** [v1.0.6](https://github.com/sappsys/teltonika/releases/tag/v1.0.6) — see [`CHANGELOG.txt`](CHANGELOG.txt)
+**Latest release:** [v1.0.7](https://github.com/sappsys/teltonika/releases/tag/v1.0.7) — see [`CHANGELOG.txt`](CHANGELOG.txt)
 
 ```bash
-go get github.com/sappsys/teltonika@v1.0.6
+go get github.com/sappsys/teltonika@v1.0.7
 ```
 
 This repository is the **Sappsys / Tracker247** maintained distribution of the Teltonika codec
@@ -21,7 +21,7 @@ module identity while preserving full credit and the original MIT license terms.
 - **[Tracker247](https://www.tracker247.co.uk)** — professional GPS fleet tracking
   ([tracker247.co.uk](https://www.tracker247.co.uk)): live maps, journey reports, Teltonika
   hardware, mobile apps, and Home Assistant integration. Production decoding of device telemetry
-  for Tracker247 runs on this library (**pinned at `v1.0.5`**).
+  for Tracker247 runs on this library (**pinned at `v1.0.7`**).
 
 ## Credits
 
@@ -50,7 +50,8 @@ production-hardened path — can depend on a clearly named, actively maintained 
 
 ## Packages
 
-- `teltonika` — TCP/UDP packet decode/encode for Teltonika tracker codecs
+- `teltonika` — TCP/UDP packet decode/encode for Teltonika tracker codecs: AVL data (Codec 8,
+  8 Extended, 16), commands and serial data (Codec 12, 13, 14, 15, 17), and the IMEI login packet
 - `ioelements` — map IO element IDs to human-readable names and values (see [`tools`](tools))
 
 ### Example
@@ -180,7 +181,7 @@ func main() {
         "speed": 0,
         "satellites": 11,
         "priority": 0,
-        "generationType": 255,
+        "generationType": "Unknown",
         "elements": [
           {
             "id": 385,
@@ -238,7 +239,7 @@ type DecodedTCP struct {
 }
 
 type Packet struct {
-    CodecID  CodecId   // Codec ID, if 8, 8E or 16 Data field is not nil, if 12, 13 or 14 Messages field is not nil
+    CodecID  CodecId   // Codec ID, if 8, 8E or 16 Data field is not nil, if 12, 13, 14, 15 or 17 Messages field is not nil
     Data     []Data    // Packet AVLData array
     Messages []Message // Packet Messages array (max 1 message)
 }
@@ -261,20 +262,30 @@ type IOElementValue []byte
 
 type IOElement struct {
     Id    uint16         // IO element ID
-    Value IOElementValue // Value of the element (for codec 16 and 8 1-8 bytes, for codec 8E 1-X bytes)
+    Value IOElementValue // Value of the element (for codec 16 and 8 1-8 bytes, for codec 8E 0-X bytes)
 }
 
 type Message struct {
-    Timestamp uint32      // UNIX timestamp in milliseconds (codecs 13,15)
-    Type      MessageType // Type (Command or Response)
-    Imei      string      // Device IMEI (codecs 14,15)
+    Timestamp uint32      // UNIX timestamp in seconds (codecs 13, 15, 17)
+    Type      MessageType // Type (Command, Response, NotExecuted; any value for codecs 15 and 17)
+    Imei      string      // Device IMEI (codecs 14, 15)
     Text      string      // Command or Response represented as string
+    GNSS      *GNSS       // Position block (codec 17)
+}
+
+type GNSS struct {
+    Lng, Lat   float64
+    Altitude   int16
+    Angle      uint16
+    Satellites uint8
+    Speed      uint16
 }
 
 // DecodeConfig optional configuration that can be passed in all Decode* functions (last param).
-// By default, used - DecodeConfig { ioElementsAlloc: OnHeap }
+// Use field names: DecodeConfig{IoElementsAlloc: OnReadBuffer}
 type DecodeConfig struct {
-    ioElementsAlloc IOElementsAlloc // IOElement->Value allocation mode: `OnHeap` or `OnReadBuffer`
+    IoElementsAlloc IOElementsAlloc // IOElement->Value allocation mode: `OnHeap` or `OnReadBuffer`
+    MaxPacketSize   int             // 0 = default: MaxFTMQTTPacketSize (3000) for TCP, MaxAVLPacketSize (1280) for UDP
 }
 
 ```
@@ -296,7 +307,8 @@ func DecodeTCPFromReader(input io.Reader, config ...*DecodeConfig) ([]byte, *Dec
 
 // DecodeTCPFromReaderBuf
 // decode (12, 13, 14, 15, 8, 16, or 8 extended codec) tcp packet from io.Reader
-// writes the read bytes to readBytes buffer (max packet size 1280 bytes)
+// writes the read bytes to readBytes buffer (needs 8 + 'Data Field Length' + 4 bytes; a
+// buffer of 8+MaxFTMQTTPacketSize+4 holds any packet the default limit accepts)
 // returns the number of bytes read and decoded packet or an error
 func DecodeTCPFromReaderBuf(input io.Reader, readBytes []byte, config ...*DecodeConfig) (int, *DecodedTCP, error)
 
@@ -327,7 +339,30 @@ func EncodePacketTCP(packet *Packet) ([]byte, error)
 // returns an array of bytes with encoded data or an error
 // note: all implementations are practically not needed, they are made for testing
 func EncodePacketUDP(imei string, packetId uint16, avlPacketId uint8, packet *Packet) ([]byte, error)
+
+// ReadIMEI reads the device's IMEI login packet (2-byte length + ASCII digits).
+// Reply with IMEIAccepted (0x01) or IMEIRejected (0x00).
+func ReadIMEI(input io.Reader) (string, error)
+func DecodeIMEIFromSlice(input []byte) (int, string, error)
+func EncodeIMEI(imei string) ([]byte, error)
 ```
+
+Packet sizes:
+
+- `MaxAVLPacketSize` (1280) is the usual Teltonika limit, and the default for UDP.
+- `MaxFTMQTTPacketSize` (3000) applies to FT devices on firmware 3.26.0 and later with MQTT
+  enabled, and is the default for TCP. Each MQTT PUBLISH carries one complete Codec 8E packet:
+  pass its payload to `DecodeTCPFromSlice`.
+- Set `DecodeConfig.MaxPacketSize` to tighten or loosen the limit.
+
+Errors:
+
+Every error the package creates is a `*teltonika.Error` whose kind can be tested with
+`errors.Is`: `ErrShortRead` (input ended before a whole packet), `ErrPacketTooLarge`,
+`ErrBufferTooSmall`, `ErrCRCMismatch`, `ErrLengthMismatch` (contents do not fill exactly the
+stated length), `ErrUnsupportedCodec`, `ErrMalformedPacket` and `ErrInvalidIMEI`. Network errors
+from the reader (such as timeouts) are returned unchanged. Error texts are the same as in earlier
+versions.
 
 Package `ioelements`
 
@@ -379,6 +414,13 @@ func (r *Decoder) Decode(modelName string, id uint16, buffer []byte) (*IOElement
 // DecodeByDefinition decodes an I/O Element according to a given definition
 func (r *Decoder) DecodeByDefinition(def *IOElementDefinition, buffer []byte) (*IOElement, error)
 ```
+
+Sensor status codes: when a definition's description lists status codes (for example Dallas
+"if 850 – Sensor not ready" or BLE "3000 - sensor not found"), a raw value equal to one of them is
+returned as that text instead of a number. Definitions whose description lists no codes always
+return the reading. Some documented codes are inside the sensor's normal range (BLE 3000 = 30.00 °C
+on firmware older than 03.28.00); Teltonika documents them as status codes, so they are reported
+as such.
 
 ### Simple benchmarks (go test -bench)
 

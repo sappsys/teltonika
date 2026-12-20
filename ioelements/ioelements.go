@@ -10,7 +10,10 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 )
 
 type ElementType uint8
@@ -50,6 +53,9 @@ type Decoder struct {
 var defaultDecoder = &Decoder{ioElementDefinitions, supportedModels}
 
 // Teltonika documents sensor status values as raw integers before scaling.
+// These are the codes looked for; each definition only uses the ones its own
+// description lists, with the meaning that description gives (the same number
+// means different things for Dallas and BLE sensors).
 var sensorStatusCodes = map[int64]string{
 	850:   "Sensor not ready",
 	2000:  "Value read error",
@@ -60,6 +66,63 @@ var sensorStatusCodes = map[int64]string{
 	32766: "Failed sensor data parsing",
 	32765: "Abnormal sensor state",
 	32764: "Abnormal sensor state",
+}
+
+var sensorStatusCodeRe = regexp.MustCompile(`(850|2000|3000|4000|5000|3276[4-7])\s*[-\x{2013}\x{2014}]\s*`)
+var sameAsRe = regexp.MustCompile(`(?i)^same as (\d+)$`)
+
+// sensorStatusCache maps a definition description to the status codes it lists.
+var sensorStatusCache sync.Map
+
+// parseSensorStatusCodes finds the status codes a definition description lists,
+// for example "if 850 – Sensor not ready" or "3000 - sensor not found".
+func parseSensorStatusCodes(desc string) map[int64]string {
+	if cached, ok := sensorStatusCache.Load(desc); ok {
+		return cached.(map[int64]string)
+	}
+	codes := map[int64]string{}
+	matches := sensorStatusCodeRe.FindAllStringSubmatchIndex(desc, -1)
+	for i, m := range matches {
+		// The number must not be part of a longer number or a decimal.
+		if m[0] > 0 {
+			prev := desc[m[0]-1]
+			if (prev >= '0' && prev <= '9') || prev == '.' || prev == ',' {
+				continue
+			}
+		}
+		code, err := strconv.ParseInt(desc[m[2]:m[3]], 10, 64)
+		if err != nil {
+			continue
+		}
+		end := len(desc)
+		if i+1 < len(matches) {
+			end = matches[i+1][0]
+		}
+		text := desc[m[1]:end]
+		if cut := strings.IndexAny(text, "\n;"); cut >= 0 {
+			text = text[:cut]
+		}
+		text = strings.TrimSpace(text)
+		text = strings.TrimSuffix(strings.TrimSpace(strings.TrimSuffix(text, "if")), ",")
+		codes[code] = text
+	}
+	for code, text := range codes {
+		if sm := sameAsRe.FindStringSubmatch(text); sm != nil {
+			ref, _ := strconv.ParseInt(sm[1], 10, 64)
+			codes[code] = codes[ref]
+		}
+	}
+	for code, text := range codes {
+		if text == "" {
+			text = sensorStatusCodes[code]
+		}
+		if text != "" {
+			text = strings.ToUpper(text[:1]) + text[1:]
+		}
+		codes[code] = text
+	}
+	sensorStatusCache.Store(desc, codes)
+	return codes
 }
 
 func (r *IOElement) String() string {
@@ -224,21 +287,13 @@ func decodeNumericSigned(buffer []byte) int64 {
 	}
 }
 
-func definitionUsesSensorStatusCodes(def *IOElementDefinition) bool {
-	if strings.Contains(def.Name, "Temperature") {
-		return true
-	}
-	desc := def.Description
-	return strings.Contains(desc, "850") ||
-		strings.Contains(desc, "3000") ||
-		strings.Contains(desc, "32767")
-}
-
+// interpretSensorStatus returns the status text when raw is a status code that
+// this definition's description lists. Other values are ordinary readings.
 func interpretSensorStatus(def *IOElementDefinition, raw int64) (interface{}, bool) {
-	if !definitionUsesSensorStatusCodes(def) {
+	if _, known := sensorStatusCodes[raw]; !known {
 		return nil, false
 	}
-	if msg, ok := sensorStatusCodes[raw]; ok {
+	if msg, ok := parseSensorStatusCodes(def.Description)[raw]; ok && msg != "" {
 		return msg, true
 	}
 	return nil, false

@@ -125,3 +125,39 @@ func TestWildcardExternalVoltagePrefersCommonMultiplier(t *testing.T) {
 		t.Fatalf("expected FMB930 ~125.67, got %v", el930.Value)
 	}
 }
+
+func TestSensorStatusOnlyWhereDescriptionListsIt(t *testing.T) {
+	dec := DefaultDecoder()
+	// A temperature definition without documented status codes keeps the reading.
+	def := &IOElementDefinition{Id: 9999, Name: "Engine Temperature", NumBytes: 2, Type: IOElementUnsigned, Min: 0, Max: 65535, Multiplier: 1, Description: "Engine Temperature, °C"}
+	el, err := dec.DecodeByDefinition(def, []byte{0x03, 0x52}) // 850
+	if err != nil {
+		t.Fatal(err)
+	}
+	if el.Value != int64(850) {
+		t.Fatalf("expected the reading 850, got %v", el.Value)
+	}
+	// Dallas and BLE give 3000 different meanings; each uses its own description's text.
+	dallas, err := dec.Decode("FMB640", 72, []byte{0x00, 0x00, 0x0B, 0xB8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dallas.Value != "Not connected" {
+		t.Fatalf("Dallas 3000: got %v", dallas.Value)
+	}
+	ble, err := dec.Decode("FMB920", 25, []byte{0x0B, 0xB8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ble.Value != "Sensor not found" {
+		t.Fatalf("BLE 3000: got %v", ble.Value)
+	}
+	// "if 5000 – same as 850" resolves to the 850 text.
+	same, err := dec.Decode("FMB640", 72, []byte{0x00, 0x00, 0x13, 0x88})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same.Value != "Sensor not ready" {
+		t.Fatalf("Dallas 5000: got %v", same.Value)
+	}
+}

@@ -630,19 +630,19 @@ func BenchmarkUDPDecodeReader(b *testing.B) {
 }
 
 func BenchmarkTCPDecodeAllocElementsOnReadBuffer(b *testing.B) {
-	benchmarkTCPDecodeSlice(b, &DecodeConfig{OnReadBuffer})
+	benchmarkTCPDecodeSlice(b, &DecodeConfig{IoElementsAlloc: OnReadBuffer})
 }
 
 func BenchmarkTCPDecodeReaderAllocElementsOnReadBuffer(b *testing.B) {
-	benchmarkTCPDecodeReader(b, &DecodeConfig{OnReadBuffer})
+	benchmarkTCPDecodeReader(b, &DecodeConfig{IoElementsAlloc: OnReadBuffer})
 }
 
 func BenchmarkUDPDecodeSliceAllocElementsOnReadBuffer(b *testing.B) {
-	benchmarkUDPDecodeSlice(b, &DecodeConfig{OnReadBuffer})
+	benchmarkUDPDecodeSlice(b, &DecodeConfig{IoElementsAlloc: OnReadBuffer})
 }
 
 func BenchmarkUDPDecodeReaderAllocElementsOnReadBuffer(b *testing.B) {
-	benchmarkUDPDecodeReader(b, &DecodeConfig{OnReadBuffer})
+	benchmarkUDPDecodeReader(b, &DecodeConfig{IoElementsAlloc: OnReadBuffer})
 }
 
 func BenchmarkEncodeTCP(b *testing.B) {

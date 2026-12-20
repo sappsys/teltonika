@@ -9,7 +9,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -176,40 +175,12 @@ func (r *TCPServer) handleConnection(conn net.Conn) {
 	}()
 
 	logger.Info.Printf("[%s]: connected", logKey)
-	buf := make([]byte, 512)
 	if !updateReadDeadline() {
 		return
 	}
-	size, err := conn.Read(buf[:2])
+	imei, err := teltonika.ReadIMEI(conn)
 	if err != nil {
-		logger.Error.Printf("[%s]: connection read error (%v)", logKey, err)
-		return
-	}
-	if size != 2 {
-		logger.Error.Printf("[%s]: invalid imei message (read: %s)", logKey, hex.EncodeToString(buf[:2]))
-		return
-	}
-	imeiLen := int(binary.BigEndian.Uint16(buf))
-	if imeiLen > len(buf) {
-		logger.Error.Printf("[%s]: imei length too big (read: %s)", logKey, hex.EncodeToString(buf[:2]))
-		return
-	}
-	if !updateReadDeadline() {
-		return
-	}
-	size, err = conn.Read(buf[:imeiLen])
-	if err != nil {
-		logger.Error.Printf("[%s]: connection read error (%v)", logKey, err)
-		return
-	}
-	if size < imeiLen {
-		logger.Error.Printf("[%s]: invalid read imei size (read: %s)", logKey, hex.EncodeToString(buf[:imeiLen]))
-		return
-	}
-	imei = strings.TrimSpace(string(buf[:imeiLen]))
-
-	if imei == "" {
-		logger.Error.Printf("[%s]: invalid imei '%s'", logKey, imei)
+		logger.Error.Printf("[%s]: invalid imei message (%v)", logKey, err)
 		return
 	}
 

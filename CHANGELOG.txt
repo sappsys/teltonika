@@ -11,6 +11,37 @@ Unreleased
 ----------
 (none)
 
+v1.0.7 — 2026-12-20
+-------------------
+Audit against the Teltonika Codec documentation.
+- Codec 8E: an NX element with zero length is accepted (it was rejected, which made a
+  device resend the same packet forever); the encoder can write one too
+- TCP limit raised to 3000 bytes (FT firmware 3.26.0+ with MQTT); new constants
+  MaxAVLPacketSize / MaxFTMQTTPacketSize and DecodeConfig.MaxPacketSize. UDP stays at 1280
+- Typed errors: ErrShortRead, ErrPacketTooLarge, ErrBufferTooSmall, ErrCRCMismatch,
+  ErrLengthMismatch, ErrUnsupportedCodec, ErrMalformedPacket, ErrInvalidIMEI (errors.Is);
+  error texts unchanged
+- TCP: the packet's contents must fill exactly its 'Data Field Length' (ErrLengthMismatch)
+  and the CRC is checked over that length
+- UDP: a length field below 9 no longer panics; leftover bytes are an ErrLengthMismatch
+- Codec 14/15: encoding an IMEI shorter than 16 digits no longer panics (zero padded);
+  decoding removes only the one padding zero, so an IMEI starting with 0 is kept whole;
+  a command size smaller than its timestamp/IMEI is rejected instead of misread
+- Codec 17 (serial data with timestamp and GNSS position): decode and encode; Message.GNSS
+- IMEI login helpers: ReadIMEI, DecodeIMEIFromSlice, EncodeIMEI, IMEIAccepted, IMEIRejected
+- Encoding coordinates: negative values are correct on every CPU and rounded, not truncated;
+  out-of-range values are an error
+- JSON: IOElementValue and PacketResponse now read back from JSON (they silently stayed
+  empty); GenerationType writes numbers for unnamed values (was an error) and reads numbers
+- Reader: bytes delivered together with io.EOF are used; the short-read count is exact
+- ioelements: sensor status codes only apply to definitions whose description lists them,
+  with that description's meaning (engine/coolant temperatures and Dallas sensor IDs were
+  being shown as statuses; BLE 3000 is "Sensor not found", Dallas 3000 "Not connected")
+- tools/ is its own Go module, so `go vet ./...` and `go test ./...` pass in the root
+- examples/simple-tcp-server uses ReadIMEI
+- Possible build break: DecodeConfig has a new field, so unkeyed literals such as
+  DecodeConfig{OnReadBuffer} must become DecodeConfig{IoElementsAlloc: OnReadBuffer}
+
 v1.0.6 — 2026-09-23
 -------------------
 - Experimental USB programmer: config + TLS cert program/verify, operator-supplied

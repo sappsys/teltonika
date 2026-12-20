@@ -9,9 +9,11 @@ package teltonika
 import (
 	"encoding/binary"
 	"encoding/hex"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"io"
+	"math"
+	"strconv"
 	"strings"
 )
 
@@ -40,6 +42,18 @@ const (
 	Codec13 CodecId = 0x0D
 	Codec14 CodecId = 0x0E
 	Codec15 CodecId = 0x0F
+	Codec17 CodecId = 0x11
+)
+
+// Packet size limits from the Teltonika documentation, measured as the TCP
+// 'Data Field Length' (Codec ID to Number of Data 2) or the UDP length field.
+const (
+	// MaxAVLPacketSize is the usual maximum AVL packet size (FMB640: 512).
+	MaxAVLPacketSize = 1280
+	// MaxFTMQTTPacketSize is the maximum for FT devices on firmware 3.26.0 and later with
+	// MQTT enabled. Each MQTT PUBLISH carries one complete Codec 8E packet; decode its
+	// payload with DecodeTCPFromSlice. The documentation says this applies to TCP only.
+	MaxFTMQTTPacketSize = 3000
 )
 
 type MessageType uint8
@@ -105,12 +119,34 @@ type Message struct {
 	Type      MessageType `json:"type"`                // may contain an arbitrary value if codec is 15
 	Imei      string      `json:"imei,omitempty"`      // if codec is 14 or 15 else ""
 	Text      string      `json:"text"`
+	GNSS      *GNSS       `json:"gnss,omitempty"` // if codec is 17 else nil
+}
+
+// GNSS is the position block carried by Codec 17 messages.
+type GNSS struct {
+	Lng        float64 `json:"lng"`
+	Lat        float64 `json:"lat"`
+	Altitude   int16   `json:"altitude"`
+	Angle      uint16  `json:"angle"`
+	Satellites uint8   `json:"satellites"`
+	Speed      uint16  `json:"speed"`
 }
 
 // DecodeConfig optional configuration that can be passed in all Decode* functions (last param).
 // By default, used - DecodeConfig { IoElementsAlloc: OnHeap }
 type DecodeConfig struct {
 	IoElementsAlloc IOElementsAlloc // IOElement->Value allocation mode: `OnHeap` or `OnReadBuffer`
+	// MaxPacketSize is the largest 'Data Field Length' (TCP) or length field (UDP) accepted.
+	// 0 means the default: MaxFTMQTTPacketSize for TCP and MaxAVLPacketSize for UDP.
+	// Set MaxAVLPacketSize to refuse FT MQTT-sized TCP packets.
+	MaxPacketSize int
+}
+
+func (c *DecodeConfig) maxPacketSize(def int) int {
+	if c != nil && c.MaxPacketSize > 0 {
+		return c.MaxPacketSize
+	}
+	return def
 }
 
 var defaultDecodeConfig = &DecodeConfig{
@@ -121,22 +157,42 @@ func (r IOElementValue) MarshalJSON() ([]byte, error) {
 	return []byte(`"` + hex.EncodeToString(r) + `"`), nil
 }
 
-func (r IOElementValue) UnmarshalJSON(data []byte) error {
-	_, err := hex.Decode(data, r)
-	return err
+func (r *IOElementValue) UnmarshalJSON(data []byte) error {
+	b, err := unmarshalHexJSON(data)
+	if err != nil {
+		return err
+	}
+	*r = b
+	return nil
 }
 
 func (r PacketResponse) MarshalJSON() ([]byte, error) {
 	return []byte(`"` + hex.EncodeToString(r) + `"`), nil
 }
 
-func (r PacketResponse) UnmarshalJSON(data []byte) error {
-	_, err := hex.Decode(data, r)
-	return err
+func (r *PacketResponse) UnmarshalJSON(data []byte) error {
+	b, err := unmarshalHexJSON(data)
+	if err != nil {
+		return err
+	}
+	*r = b
+	return nil
 }
 
-func (r *GenerationType) MarshalJSON() ([]byte, error) {
-	switch *r {
+func unmarshalHexJSON(data []byte) ([]byte, error) {
+	if string(data) == "null" {
+		return nil, nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return nil, err
+	}
+	return hex.DecodeString(s)
+}
+
+// MarshalJSON writes the generation type's name, or its number if it has no name.
+func (r GenerationType) MarshalJSON() ([]byte, error) {
+	switch r {
 	case OnExit:
 		return []byte(`"OnExit"`), nil
 	case OnEntrance:
@@ -156,15 +212,20 @@ func (r *GenerationType) MarshalJSON() ([]byte, error) {
 	case Unknown:
 		return []byte(`"Unknown"`), nil
 	default:
-		return nil, fmt.Errorf("unknown generation type %d", r)
+		return []byte(strconv.Itoa(int(r))), nil
 	}
 }
 
+// UnmarshalJSON accepts a generation type name or a number from 0 to 255.
 func (r *GenerationType) UnmarshalJSON(data []byte) error {
-	if len(data) < 4 {
+	if n, err := strconv.ParseUint(string(data), 10, 8); err == nil {
+		*r = GenerationType(n)
+		return nil
+	}
+	var key string
+	if err := json.Unmarshal(data, &key); err != nil {
 		return fmt.Errorf("unknown generation type '%s'", string(data))
 	}
-	key := string(data[1 : len(data)-1])
 	switch key {
 	case "OnExit":
 		*r = OnExit
@@ -316,7 +377,7 @@ func decodeTCPInternal(inputReader io.Reader, inputBuffer []byte, outputBuffer [
 	if inputBuffer == nil {
 		if outputBuffer != nil {
 			if len(outputBuffer) < headerSize {
-				return nil, nil, fmt.Errorf("output buffer size lower than %v bytes, unable to read header", headerSize)
+				return nil, nil, errorf(ErrBufferTooSmall, "output buffer size lower than %v bytes, unable to read header", headerSize)
 			}
 			header = outputBuffer[:headerSize]
 		} else {
@@ -328,7 +389,7 @@ func decodeTCPInternal(inputReader io.Reader, inputBuffer []byte, outputBuffer [
 		}
 	} else {
 		if len(inputBuffer) < headerSize {
-			return nil, nil, fmt.Errorf("input buffer size lower than %v bytes, unable to read header", headerSize)
+			return nil, nil, errorf(ErrShortRead, "input buffer size lower than %v bytes, unable to read header", headerSize)
 		}
 		header = inputBuffer[:headerSize]
 	}
@@ -336,14 +397,18 @@ func decodeTCPInternal(inputReader io.Reader, inputBuffer []byte, outputBuffer [
 	preamble := int(binary.BigEndian.Uint32(header[:4]))
 
 	if preamble != 0 {
-		return nil, nil, fmt.Errorf("'Preamble' field must be equal to 0. received preamble is %v", preamble)
+		return nil, nil, errorf(ErrMalformedPacket, "'Preamble' field must be equal to 0. received preamble is %v", preamble)
 	}
 
-	// Maximum AVL packet size is 1280 bytes. (Is it with or without CRC, Preamble, Data Field Length?)
+	// 'Data Field Length' counts from Codec ID to Number of Data 2 (preamble, length and CRC excluded).
 	dataFieldLength := int(binary.BigEndian.Uint32(header[4:]))
 
-	if dataFieldLength > 1280 {
-		return nil, nil, fmt.Errorf("maximum AVL packet size is 1280 bytes. 'Data Field Length' equal to %v bytes", dataFieldLength)
+	maxSize := config.maxPacketSize(MaxFTMQTTPacketSize)
+	if dataFieldLength > maxSize {
+		return nil, nil, errorf(ErrPacketTooLarge, "maximum AVL packet size is %v bytes. 'Data Field Length' equal to %v bytes", maxSize, dataFieldLength)
+	}
+	if dataFieldLength < 3 {
+		return nil, nil, errorf(ErrMalformedPacket, "'Data Field Length' equal to %v bytes is too small", dataFieldLength)
 	}
 
 	remainingSize := dataFieldLength + 4 // + CRC size
@@ -353,7 +418,7 @@ func decodeTCPInternal(inputReader io.Reader, inputBuffer []byte, outputBuffer [
 	if inputBuffer == nil {
 		if outputBuffer != nil {
 			if len(outputBuffer) < packetSize {
-				return nil, nil, fmt.Errorf("output buffer size lower than specified in packet. specified: %v, output size %v bytes", packetSize, len(outputBuffer))
+				return nil, nil, errorf(ErrBufferTooSmall, "output buffer size lower than specified in packet. specified: %v, output size %v bytes", packetSize, len(outputBuffer))
 			}
 			buffer = outputBuffer[:packetSize]
 		} else {
@@ -366,7 +431,7 @@ func decodeTCPInternal(inputReader io.Reader, inputBuffer []byte, outputBuffer [
 		}
 	} else {
 		if len(inputBuffer) < packetSize {
-			return nil, nil, fmt.Errorf("input buffer size lower than specified in packet. specified: %v, input size %v bytes", packetSize, len(inputBuffer))
+			return nil, nil, errorf(ErrShortRead, "input buffer size lower than specified in packet. specified: %v, input size %v bytes", packetSize, len(inputBuffer))
 		}
 		buffer = inputBuffer[:packetSize]
 	}
@@ -378,18 +443,22 @@ func decodeTCPInternal(inputReader io.Reader, inputBuffer []byte, outputBuffer [
 	}
 
 	if err = decodePacket(reader, packet.Packet); err != nil {
-		return nil, nil, err
+		return nil, nil, asMalformed(err)
 	}
 
-	crcCalc := Crc16IBM(reader.input[:reader.pos])
+	if reader.pos != dataFieldLength {
+		return nil, nil, errorf(ErrLengthMismatch, "decoded %v bytes but 'Data Field Length' is %v bytes", reader.pos, dataFieldLength)
+	}
+
+	crcCalc := Crc16IBM(reader.input[:dataFieldLength])
 
 	crc, err := reader.ReadUInt32BE()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, asMalformed(err)
 	}
 
 	if uint32(crcCalc) != crc {
-		return nil, nil, fmt.Errorf("calculated CRC-16 sum '%08X' is not equal to control CRC-16 sum '%08X'", crcCalc, crc)
+		return nil, nil, errorf(ErrCRCMismatch, "calculated CRC-16 sum '%08X' is not equal to control CRC-16 sum '%08X'", crcCalc, crc)
 	}
 
 	if !isCMDCodecId(uint8(packet.Packet.CodecID)) {
@@ -406,7 +475,7 @@ func decodeUDPInternal(inputReader io.Reader, inputBuffer []byte, outputBuffer [
 	if inputBuffer == nil {
 		if outputBuffer != nil {
 			if len(outputBuffer) < headerSize {
-				return nil, nil, fmt.Errorf("output buffer size lower than %v bytes, unable to read header", headerSize)
+				return nil, nil, errorf(ErrBufferTooSmall, "output buffer size lower than %v bytes, unable to read header", headerSize)
 			}
 			header = outputBuffer[:headerSize]
 		} else {
@@ -417,7 +486,7 @@ func decodeUDPInternal(inputReader io.Reader, inputBuffer []byte, outputBuffer [
 		}
 	} else {
 		if len(inputBuffer) < headerSize {
-			return nil, nil, fmt.Errorf("input buffer size lower than %v bytes, unable to read header", headerSize)
+			return nil, nil, errorf(ErrShortRead, "input buffer size lower than %v bytes, unable to read header", headerSize)
 		}
 		header = inputBuffer[:headerSize]
 	}
@@ -426,9 +495,15 @@ func decodeUDPInternal(inputReader io.Reader, inputBuffer []byte, outputBuffer [
 
 	packetId := binary.BigEndian.Uint16(header[2:])
 
-	// Maximum AVL packet size is 1280 bytes.
-	if size > 1280 {
-		return nil, nil, fmt.Errorf("maximum AVL packet size is 1280 bytes. 'Data Field Length' equal to %v bytes", size)
+	// The length field counts every byte after itself. The 5-byte header already holds
+	// 3 of them (packet ID and the not-usable byte), so the rest of the packet is size - 3.
+	maxSize := config.maxPacketSize(MaxAVLPacketSize)
+	if size > maxSize {
+		return nil, nil, errorf(ErrPacketTooLarge, "maximum AVL packet size is %v bytes. 'Data Field Length' equal to %v bytes", maxSize, size)
+	}
+	// Smallest body: AVL packet ID (1) + IMEI length (2) + codec, count and count check (3).
+	if size < 3+6 {
+		return nil, nil, errorf(ErrMalformedPacket, "UDP length field equal to %v bytes is too small", size)
 	}
 
 	remainingSize := size - 3
@@ -438,7 +513,7 @@ func decodeUDPInternal(inputReader io.Reader, inputBuffer []byte, outputBuffer [
 	if inputBuffer == nil {
 		if outputBuffer != nil {
 			if len(outputBuffer) < packetSize {
-				return nil, nil, fmt.Errorf("output buffer size lower than specified in packet. specified: %v, output size %v bytes", packetSize, len(outputBuffer))
+				return nil, nil, errorf(ErrBufferTooSmall, "output buffer size lower than specified in packet. specified: %v, output size %v bytes", packetSize, len(outputBuffer))
 			}
 			buffer = outputBuffer[:packetSize]
 		} else {
@@ -451,7 +526,7 @@ func decodeUDPInternal(inputReader io.Reader, inputBuffer []byte, outputBuffer [
 		}
 	} else {
 		if len(inputBuffer) < packetSize {
-			return nil, nil, fmt.Errorf("input buffer size lower than specified in packet. specified: %v, input size %v bytes", packetSize, len(inputBuffer))
+			return nil, nil, errorf(ErrShortRead, "input buffer size lower than specified in packet. specified: %v, input size %v bytes", packetSize, len(inputBuffer))
 		}
 		buffer = inputBuffer[:packetSize]
 	}
@@ -460,17 +535,17 @@ func decodeUDPInternal(inputReader io.Reader, inputBuffer []byte, outputBuffer [
 
 	avlPacketId, err := reader.ReadUInt8BE()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, asMalformed(err)
 	}
 
 	imeiLen, err := reader.ReadUInt16BE()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, asMalformed(err)
 	}
 
 	imei, err := reader.ReadBytes(int(imeiLen))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, asMalformed(err)
 	}
 
 	packet := &DecodedUDP{
@@ -481,7 +556,11 @@ func decodeUDPInternal(inputReader io.Reader, inputBuffer []byte, outputBuffer [
 	}
 
 	if err = decodePacket(reader, packet.Packet); err != nil {
-		return nil, nil, err
+		return nil, nil, asMalformed(err)
+	}
+
+	if reader.pos != len(reader.input) {
+		return nil, nil, errorf(ErrLengthMismatch, "decoded %v bytes but the UDP length field leaves %v bytes", reader.pos, len(reader.input))
 	}
 
 	if !isCMDCodecId(uint8(packet.Packet.CodecID)) {
@@ -510,7 +589,7 @@ func decodePacket(reader *byteReader, packet *Packet) error {
 	}
 
 	if !isCodecSupported(codecId) {
-		return fmt.Errorf("codec %d is not supported", codecId)
+		return errorf(ErrUnsupportedCodec, "codec %d is not supported", codecId)
 	}
 
 	packet.CodecID = CodecId(codecId)
@@ -597,16 +676,42 @@ func decodeData(codecId CodecId, reader *byteReader, data *Data) error {
 	return fmt.Errorf("unknown codec %d", codecId)
 }
 
+// commandHeaderSize returns how many bytes of a command's size field are taken by
+// the timestamp, IMEI and GNSS blocks that come before its text.
+func commandHeaderSize(codecId CodecId) int {
+	switch codecId {
+	case Codec13:
+		return 4 // timestamp
+	case Codec14:
+		return 8 // IMEI
+	case Codec15:
+		return 12 // timestamp + IMEI
+	case Codec17:
+		return 4 + gnssSize // timestamp + GNSS
+	}
+	return 0
+}
+
+const gnssSize = 15
+
+func checkMessageType(codecId CodecId, t uint8) error {
+	// Codec 15 and Codec 17 carry a configurable message type, so any value is accepted.
+	if codecId == Codec12 && t != uint8(TypeResponse) && t != uint8(TypeCommand) ||
+		codecId == Codec13 && t != uint8(TypeResponse) ||
+		codecId == Codec14 && t != uint8(TypeResponse) && t != uint8(TypeCommand) && t != uint8(TypeNotExecuted) {
+		return errorf(ErrMalformedPacket, "message type 0x%X is not supported with codec %d", t, codecId)
+	}
+	return nil
+}
+
 func decodeCommand(codecId CodecId, reader *byteReader, data *Message) error {
 	commandType, err := reader.ReadUInt8BE()
 	if err != nil {
 		return err
 	}
 
-	if codecId == Codec12 && commandType != uint8(TypeResponse) && commandType != uint8(TypeCommand) ||
-		codecId == Codec13 && commandType != uint8(TypeResponse) ||
-		codecId == Codec14 && commandType != uint8(TypeResponse) && commandType != uint8(TypeCommand) && commandType != uint8(TypeNotExecuted) {
-		return fmt.Errorf("message type 0x%X is not supported with codec %d", commandType, codecId)
+	if err = checkMessageType(codecId, commandType); err != nil {
+		return err
 	}
 
 	data.Type = MessageType(commandType)
@@ -616,29 +721,134 @@ func decodeCommand(codecId CodecId, reader *byteReader, data *Message) error {
 		return err
 	}
 
-	if codecId == Codec13 || codecId == Codec15 {
+	headerSize := commandHeaderSize(codecId)
+	if int64(commandSize) < int64(headerSize) {
+		return errorf(ErrMalformedPacket, "command size %d is smaller than the %d bytes codec %d needs", commandSize, headerSize, codecId)
+	}
+	if int64(commandSize) > int64(len(reader.input)-reader.pos) {
+		return errorf(ErrMalformedPacket, "command size %d runs past the end of the packet", commandSize)
+	}
+	textSize := int(commandSize) - headerSize
+
+	if codecId == Codec13 || codecId == Codec15 || codecId == Codec17 {
 		timestamp, err := reader.ReadUInt32BE()
 		if err != nil {
 			return err
 		}
 		data.Timestamp = timestamp
-		commandSize -= 4
 	}
 	if codecId == Codec14 || codecId == Codec15 {
 		imei, err := reader.ReadBytes(8)
 		if err != nil {
 			return err
 		}
-		data.Imei = strings.TrimLeft(hex.EncodeToString(imei), "0")
-		commandSize -= 8
+		data.Imei = decodeHexIMEI(imei)
+	}
+	if codecId == Codec17 {
+		gnss, err := decodeGNSS(reader)
+		if err != nil {
+			return err
+		}
+		data.GNSS = gnss
 	}
 
-	command, err := reader.ReadBytes(int(commandSize))
+	command, err := reader.ReadBytes(textSize)
 	if err != nil {
 		return err
 	}
 	data.Text = string(command)
 	return nil
+}
+
+// decodeHexIMEI turns the 8-byte IMEI field of Codec 14/15 into its digits.
+// The field holds the IMEI's digits as hex nibbles, left-padded with one zero
+// for a 15-digit IMEI (123456789123456 is sent as 0x0123456789123456).
+// Only that padding is removed, so an IMEI that itself starts with 0 is kept whole.
+func decodeHexIMEI(b []byte) string {
+	s := hex.EncodeToString(b)
+	if len(s) == 16 && s[0] == '0' {
+		s = s[1:]
+	}
+	return s
+}
+
+// encodeHexIMEI is the reverse of decodeHexIMEI: digits are left-padded with zeros to 16.
+func encodeHexIMEI(imei string) ([]byte, error) {
+	if imei == "" || len(imei) > 16 {
+		return nil, errorf(ErrInvalidIMEI, "IMEI %q must have 1 to 16 digits for codec 14/15", imei)
+	}
+	for i := 0; i < len(imei); i++ {
+		if imei[i] < '0' || imei[i] > '9' {
+			return nil, errorf(ErrInvalidIMEI, "IMEI %q contains a character that is not a digit", imei)
+		}
+	}
+	padded := strings.Repeat("0", 16-len(imei)) + imei
+	return hex.DecodeString(padded)
+}
+
+func decodeGNSS(reader *byteReader) (*GNSS, error) {
+	lng, err := reader.ReadInt32BE()
+	if err != nil {
+		return nil, err
+	}
+	lat, err := reader.ReadInt32BE()
+	if err != nil {
+		return nil, err
+	}
+	altitude, err := reader.ReadInt16BE()
+	if err != nil {
+		return nil, err
+	}
+	angle, err := reader.ReadUInt16BE()
+	if err != nil {
+		return nil, err
+	}
+	satellites, err := reader.ReadUInt8BE()
+	if err != nil {
+		return nil, err
+	}
+	speed, err := reader.ReadUInt16BE()
+	if err != nil {
+		return nil, err
+	}
+	return &GNSS{
+		Lng:        float64(lng) / 10000000.0,
+		Lat:        float64(lat) / 10000000.0,
+		Altitude:   altitude,
+		Angle:      angle,
+		Satellites: satellites,
+		Speed:      speed,
+	}, nil
+}
+
+func encodeGNSS(g *GNSS, buf []byte) error {
+	if g == nil {
+		g = &GNSS{}
+	}
+	lng, err := coordinateToWire(g.Lng, 180, "longitude")
+	if err != nil {
+		return err
+	}
+	lat, err := coordinateToWire(g.Lat, 90, "latitude")
+	if err != nil {
+		return err
+	}
+	binary.BigEndian.PutUint32(buf, lng)
+	binary.BigEndian.PutUint32(buf[4:], lat)
+	binary.BigEndian.PutUint16(buf[8:], uint16(g.Altitude))
+	binary.BigEndian.PutUint16(buf[10:], g.Angle)
+	buf[12] = g.Satellites
+	binary.BigEndian.PutUint16(buf[13:], g.Speed)
+	return nil
+}
+
+// coordinateToWire converts degrees to the protocol's two's-complement value
+// (degrees * 10^7, rounded to the nearest unit).
+func coordinateToWire(deg float64, limit float64, name string) (uint32, error) {
+	if math.IsNaN(deg) || deg < -limit || deg > limit {
+		return 0, errorf(ErrMalformedPacket, "%s %v is out of range (-%v to %v)", name, deg, limit, limit)
+	}
+	return uint32(int32(math.Round(deg * 10000000.0))), nil
 }
 
 func decodeElementsCodec8(reader *byteReader, data *Data) error {
@@ -824,9 +1034,7 @@ func decodeElementsCodec8E(reader *byteReader, data *Data) error {
 		if err != nil {
 			return err
 		}
-		if length == 0 {
-			return fmt.Errorf("NX IO element %d has zero length", i)
-		}
+		// A zero-length value is allowed: the protocol does not forbid it.
 		value, err = reader.ReadBytes(int(length))
 		if err != nil {
 			return err
@@ -868,14 +1076,7 @@ func encodeTCPInternal(packet *Packet) ([]byte, error) {
 	dataSize := 3 // packet fields size
 	if isCMDCodecId(uint8(packet.CodecID)) {
 		for _, command := range packet.Messages {
-			dataSize += len(command.Text) + 5
-			if packet.CodecID == Codec14 {
-				dataSize += 8
-			} else if packet.CodecID == Codec13 {
-				dataSize += 4
-			} else if packet.CodecID == Codec15 {
-				dataSize += 12
-			}
+			dataSize += len(command.Text) + 5 + commandHeaderSize(packet.CodecID)
 		}
 	} else {
 		var n int
@@ -933,14 +1134,7 @@ func encodeUDPInternal(imei string, packetId uint16, avlPacketId uint8, packet *
 
 	if isCMDCodecId(uint8(packet.CodecID)) {
 		for _, command := range packet.Messages {
-			dataSize += len(command.Text) + 5
-			if packet.CodecID == Codec14 {
-				dataSize += 8
-			} else if packet.CodecID == Codec13 {
-				dataSize += 4
-			} else if packet.CodecID == Codec15 {
-				dataSize += 12
-			}
+			dataSize += len(command.Text) + 5 + commandHeaderSize(packet.CodecID)
 		}
 	} else {
 		var n int
@@ -1032,48 +1226,37 @@ func encodePacket(packet *Packet, buf []byte) (int, error) {
 }
 
 func encodeMessage(codecId CodecId, message *Message, buf []byte) (int, error) {
-	if codecId == Codec12 && message.Type != TypeResponse && message.Type != TypeCommand ||
-		codecId == Codec13 && message.Type != TypeResponse ||
-		codecId == Codec14 && message.Type != TypeResponse && message.Type != TypeCommand && message.Type != TypeNotExecuted {
-		return 0, fmt.Errorf("message type 0x%X is not supported with codec %d", message.Type, codecId)
+	if err := checkMessageType(codecId, uint8(message.Type)); err != nil {
+		return 0, err
 	}
 
-	size := len(message.Text)
-	if codecId == Codec14 {
-		size += 8
-	} else if codecId == Codec13 {
-		size += 4
-	} else if codecId == Codec15 {
-		size += 12
-	}
+	size := len(message.Text) + commandHeaderSize(codecId)
 
 	if len(buf) < size+5 {
-		return 0, fmt.Errorf("output buffer is too small, expected at least %d bytes for output buffer, got %d", size+5, len(buf))
+		return 0, errorf(ErrBufferTooSmall, "output buffer is too small, expected at least %d bytes for output buffer, got %d", size+5, len(buf))
 	}
 
 	buf[0] = uint8(message.Type)
 	binary.BigEndian.PutUint32(buf[1:], uint32(size))
 	pos := 5
 
-	if codecId == Codec13 || codecId == Codec15 {
+	if codecId == Codec13 || codecId == Codec15 || codecId == Codec17 {
 		binary.BigEndian.PutUint32(buf[pos:], message.Timestamp)
 		pos += 4
 	}
 	if codecId == Codec14 || codecId == Codec15 {
-		var imei []byte
-		var err error
-		if (len(message.Imei) % 2) != 0 {
-			imei, err = hex.DecodeString("0" + message.Imei)
-		} else {
-			imei, err = hex.DecodeString(message.Imei)
-		}
-
+		imei, err := encodeHexIMEI(message.Imei)
 		if err != nil {
 			return 0, err
 		}
-
-		copy(buf[pos:], imei[:8])
+		copy(buf[pos:], imei)
 		pos += 8
+	}
+	if codecId == Codec17 {
+		if err := encodeGNSS(message.GNSS, buf[pos:]); err != nil {
+			return 0, err
+		}
+		pos += gnssSize
 	}
 
 	copy(buf[pos:], message.Text)
@@ -1089,15 +1272,22 @@ func encodeData(codecId CodecId, data *Data, buf []byte) (int, error) {
 
 	binary.BigEndian.PutUint64(buf, data.TimestampMs)
 	buf[8] = data.Priority
-	binary.BigEndian.PutUint32(buf[9:], uint32(data.Lng*10000000.0))
-	binary.BigEndian.PutUint32(buf[13:], uint32(data.Lat*10000000.0))
+	lng, err := coordinateToWire(data.Lng, 180, "longitude")
+	if err != nil {
+		return 0, err
+	}
+	lat, err := coordinateToWire(data.Lat, 90, "latitude")
+	if err != nil {
+		return 0, err
+	}
+	binary.BigEndian.PutUint32(buf[9:], lng)
+	binary.BigEndian.PutUint32(buf[13:], lat)
 	binary.BigEndian.PutUint16(buf[17:], uint16(data.Altitude))
 	binary.BigEndian.PutUint16(buf[19:], data.Angle)
 	buf[21] = data.Satellites
 	binary.BigEndian.PutUint16(buf[22:], data.Speed)
 
 	var n int
-	var err error
 	if codecId == Codec8 {
 		n, err = encodeElementsCodec8(data, buf[24:])
 	} else if codecId == Codec8E {
@@ -1290,10 +1480,6 @@ func calculateElementsSizeCodec8E(elements []IOElement) (int, error) {
 		if length > 65535 {
 			return 0, fmt.Errorf("IOElement[%d].Value length %d too high (> 65535)", i, length)
 		}
-		if length == 0 {
-			return 0, fmt.Errorf("IOElement[%d].Value length is 0", i)
-		}
-
 		if length != 1 && length != 2 && length != 4 && length != 8 {
 			expectedSize += length + 4
 		} else {
@@ -1305,25 +1491,42 @@ func calculateElementsSizeCodec8E(elements []IOElement) (int, error) {
 
 func isCodecSupported(id uint8) bool {
 	return id == uint8(Codec8) || id == uint8(Codec8E) || id == uint8(Codec16) ||
-		id == uint8(Codec12) || id == uint8(Codec13) || id == uint8(Codec14) || id == uint8(Codec15)
+		id == uint8(Codec12) || id == uint8(Codec13) || id == uint8(Codec14) || id == uint8(Codec15) ||
+		id == uint8(Codec17)
 }
 
 func isCMDCodecId(id uint8) bool {
-	return id == uint8(Codec12) || id == uint8(Codec13) || id == uint8(Codec14) || id == uint8(Codec15)
+	return id == uint8(Codec12) || id == uint8(Codec13) || id == uint8(Codec14) || id == uint8(Codec15) ||
+		id == uint8(Codec17)
 }
 
+// readFromReader fills buffer from input. Bytes that arrive together with an error
+// are counted. A clean end of input gives an ErrShortRead error; other errors
+// (such as network timeouts) are returned unchanged.
 func readFromReader(input io.Reader, buffer []byte) error {
 	size := len(buffer)
 	read := 0
+	emptyReads := 0
 	for read < size {
 		n, err := input.Read(buffer[read:])
-		if n == 0 || errors.Is(err, io.EOF) {
-			return fmt.Errorf("unable to read packet. received %v of %v bytes", read, size)
+		read += n
+		if read >= size {
+			return nil
 		}
 		if err != nil {
+			if err == io.EOF || err == io.ErrUnexpectedEOF {
+				return errorf(ErrShortRead, "unable to read packet. received %v of %v bytes", read, size)
+			}
 			return err
 		}
-		read += n
+		if n == 0 {
+			emptyReads++
+			if emptyReads >= 100 {
+				return errorf(ErrShortRead, "unable to read packet. received %v of %v bytes: %v", read, size, io.ErrNoProgress)
+			}
+		} else {
+			emptyReads = 0
+		}
 	}
 	return nil
 }
