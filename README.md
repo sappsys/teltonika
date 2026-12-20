@@ -1,7 +1,8 @@
 # sappsys/teltonika
 
 Go library for decoding and encoding [Teltonika](https://teltonika-gps.com/) tracker codecs
-(TCP/UDP), including Codec 8, 8E, 16, 12, 13, 14 and 15, plus human-readable IO element decoding.
+(TCP/UDP), including Codec 8, 8E, 16, 12, 13, 14, 15 and 17, plus the IMEI login packet and
+human-readable IO element decoding.
 
 **Module path:** [`github.com/sappsys/teltonika`](https://github.com/sappsys/teltonika)
 
@@ -296,46 +297,46 @@ Methods:
 package teltonika
 
 // DecodeTCPFromSlice
-// decode (12, 13, 14, 15, 8, 16, or 8 extended codec) tcp packet from slice
+// decode (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec) tcp packet from slice
 // returns the number of bytes read from 'inputBuffer' and decoded packet or an error
 func DecodeTCPFromSlice(inputBuffer []byte, config ...*DecodeConfig) (int, *DecodedTCP, error)
 
 // DecodeTCPFromReader
-// decode (12, 13, 14, 15, 8, 16, or 8 extended codec) tcp packet from io.Reader
+// decode (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec) tcp packet from io.Reader
 // returns decoded packet or an error
 func DecodeTCPFromReader(input io.Reader, config ...*DecodeConfig) ([]byte, *DecodedTCP, error)
 
 // DecodeTCPFromReaderBuf
-// decode (12, 13, 14, 15, 8, 16, or 8 extended codec) tcp packet from io.Reader
+// decode (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec) tcp packet from io.Reader
 // writes the read bytes to readBytes buffer (needs 8 + 'Data Field Length' + 4 bytes; a
 // buffer of 8+MaxFTMQTTPacketSize+4 holds any packet the default limit accepts)
 // returns the number of bytes read and decoded packet or an error
 func DecodeTCPFromReaderBuf(input io.Reader, readBytes []byte, config ...*DecodeConfig) (int, *DecodedTCP, error)
 
 // DecodeUDPFromSlice
-// decode (12, 13, 14, 15, 8, 16, or 8 extended codec) udp packet from slice
+// decode (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec) udp packet from slice
 // returns the number of bytes read from 'inputBuffer' and decoded packet or an error
 func DecodeUDPFromSlice(inputBuffer []byte, config ...*DecodeConfig) (int, *DecodedUDP, error)
 
 // DecodeUDPFromReader
-// decode (12, 13, 14, 15, 8, 16, or 8 extended codec) udp packet from io.Reader
+// decode (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec) udp packet from io.Reader
 // returns the read buffer and decoded packet or an error
 func DecodeUDPFromReader(input io.Reader, config ...*DecodeConfig) ([]byte, *DecodedUDP, error)
 
 // DecodeUDPFromReaderBuf
-// decode (12, 13, 14, 15, 8, 16, or 8 extended codec) udp packet from io.Reader
+// decode (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec) udp packet from io.Reader
 // writes read bytes to readBytes slice (max packet size 1280 bytes)
 // returns the number of bytes read and decoded packet or an error
 func DecodeUDPFromReaderBuf(input io.Reader, readBytes []byte, config ...*DecodeConfig) (int, *DecodedUDP, error)
 
 // EncodePacketTCP
-// encode packet (12, 13, 14, 15, 8, 16, or 8 extended codec)
+// encode packet (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec)
 // returns an array of bytes with encoded data or an error
 // note: implementations for 8, 16, 8E are practically not needed, they are made for testing
 func EncodePacketTCP(packet *Packet) ([]byte, error)
 
 // EncodePacketUDP
-// encode packet (12, 13, 14, 15, 8, 16, or 8 extended codec)
+// encode packet (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec)
 // returns an array of bytes with encoded data or an error
 // note: all implementations are practically not needed, they are made for testing
 func EncodePacketUDP(imei string, packetId uint16, avlPacketId uint8, packet *Packet) ([]byte, error)

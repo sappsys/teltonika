@@ -252,7 +252,7 @@ func (r *GenerationType) UnmarshalJSON(data []byte) error {
 }
 
 // DecodeTCPFromSlice
-// decode (12, 13, 14, 15, 8, 16, or 8 extended codec) tcp packet from slice
+// decode (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec) tcp packet from slice
 // returns the number of bytes read from 'inputBuffer' and decoded packet or an error
 func DecodeTCPFromSlice(inputBuffer []byte, config ...*DecodeConfig) (int, *DecodedTCP, error) {
 	if len(config) > 1 {
@@ -270,7 +270,7 @@ func DecodeTCPFromSlice(inputBuffer []byte, config ...*DecodeConfig) (int, *Deco
 }
 
 // DecodeTCPFromReader
-// decode (12, 13, 14, 15, 8, 16, or 8 extended codec) tcp packet from io.Reader
+// decode (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec) tcp packet from io.Reader
 // returns decoded packet or an error
 func DecodeTCPFromReader(input io.Reader, config ...*DecodeConfig) ([]byte, *DecodedTCP, error) {
 	if len(config) > 1 {
@@ -284,7 +284,7 @@ func DecodeTCPFromReader(input io.Reader, config ...*DecodeConfig) ([]byte, *Dec
 }
 
 // DecodeTCPFromReaderBuf
-// decode (12, 13, 14, 15, 8, 16, or 8 extended codec) tcp packet from io.Reader
+// decode (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec) tcp packet from io.Reader
 // writes the read bytes to readBytes buffer (max packet size 1280 bytes)
 // returns the number of bytes read and decoded packet or an error
 func DecodeTCPFromReaderBuf(input io.Reader, readBytes []byte, config ...*DecodeConfig) (int, *DecodedTCP, error) {
@@ -303,7 +303,7 @@ func DecodeTCPFromReaderBuf(input io.Reader, readBytes []byte, config ...*Decode
 }
 
 // DecodeUDPFromSlice
-// decode (12, 13, 14, 15, 8, 16, or 8 extended codec) udp packet from slice
+// decode (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec) udp packet from slice
 // returns the number of bytes read from 'inputBuffer' and decoded packet or an error
 func DecodeUDPFromSlice(inputBuffer []byte, config ...*DecodeConfig) (int, *DecodedUDP, error) {
 	if len(config) > 1 {
@@ -321,7 +321,7 @@ func DecodeUDPFromSlice(inputBuffer []byte, config ...*DecodeConfig) (int, *Deco
 }
 
 // DecodeUDPFromReader
-// decode (12, 13, 14, 15, 8, 16, or 8 extended codec) udp packet from io.Reader
+// decode (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec) udp packet from io.Reader
 // returns the read buffer and decoded packet or an error
 func DecodeUDPFromReader(input io.Reader, config ...*DecodeConfig) ([]byte, *DecodedUDP, error) {
 	if len(config) > 1 {
@@ -336,7 +336,7 @@ func DecodeUDPFromReader(input io.Reader, config ...*DecodeConfig) ([]byte, *Dec
 }
 
 // DecodeUDPFromReaderBuf
-// decode (12, 13, 14, 15, 8, 16, or 8 extended codec) udp packet from io.Reader
+// decode (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec) udp packet from io.Reader
 // writes read bytes to readBytes slice (max packet size 1280 bytes)
 // returns the number of bytes read and decoded packet or an error
 func DecodeUDPFromReaderBuf(input io.Reader, readBytes []byte, config ...*DecodeConfig) (int, *DecodedUDP, error) {
@@ -355,7 +355,7 @@ func DecodeUDPFromReaderBuf(input io.Reader, readBytes []byte, config ...*Decode
 }
 
 // EncodePacketTCP
-// encode packet (12, 13, 14, 15, 8, 16, or 8 extended codec)
+// encode packet (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec)
 // returns an array of bytes with encoded data or an error
 // note: implementations for 8, 16, 8E are practically not needed, they are made only for testing
 func EncodePacketTCP(packet *Packet) ([]byte, error) {
@@ -363,7 +363,7 @@ func EncodePacketTCP(packet *Packet) ([]byte, error) {
 }
 
 // EncodePacketUDP
-// encode packet (12, 13, 14, 15, 8, 16, or 8 extended codec)
+// encode packet (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec)
 // returns an array of bytes with encoded data or an error
 // note: implementations for 8, 16, 8E are practically not needed, they are made only for testing
 func EncodePacketUDP(imei string, packetId uint16, avlPacketId uint8, packet *Packet) ([]byte, error) {
