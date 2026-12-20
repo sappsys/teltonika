@@ -6,10 +6,10 @@ human-readable IO element decoding.
 
 **Module path:** [`github.com/sappsys/teltonika`](https://github.com/sappsys/teltonika)
 
-**Latest release:** [v1.0.7](https://github.com/sappsys/teltonika/releases/tag/v1.0.7) — see [`CHANGELOG.txt`](CHANGELOG.txt)
+**Latest release:** [v1.0.8](https://github.com/sappsys/teltonika/releases/tag/v1.0.8) — see [`CHANGELOG.txt`](CHANGELOG.txt)
 
 ```bash
-go get github.com/sappsys/teltonika@v1.0.7
+go get github.com/sappsys/teltonika@v1.0.8
 ```
 
 This repository is the **Sappsys / Tracker247** maintained distribution of the Teltonika codec
@@ -22,7 +22,7 @@ module identity while preserving full credit and the original MIT license terms.
 - **[Tracker247](https://www.tracker247.co.uk)** — professional GPS fleet tracking
   ([tracker247.co.uk](https://www.tracker247.co.uk)): live maps, journey reports, Teltonika
   hardware, mobile apps, and Home Assistant integration. Production decoding of device telemetry
-  for Tracker247 runs on this library (**pinned at `v1.0.7`**).
+  for Tracker247 runs on this library (**pinned at `v1.0.8`**).
 
 ## Credits
 
