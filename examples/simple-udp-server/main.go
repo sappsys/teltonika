@@ -88,7 +88,7 @@ func (r *UDPServer) Run() error {
 	}
 
 	for {
-		buf := make([]byte, 1300)
+		buf := make([]byte, 2+teltonika.MaxAVLPacketSize) // length field + largest UDP packet the decoder accepts
 		n, addr, err := udpConn.ReadFromUDP(buf)
 		if err != nil {
 			return fmt.Errorf("udp read packet error (%v)", err)

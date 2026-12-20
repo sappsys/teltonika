@@ -14,6 +14,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -212,7 +213,7 @@ func (r *TCPServer) handleConnection(conn net.Conn) {
 		return
 	}
 
-	readBuffer := make([]byte, 1300)
+	readBuffer := make([]byte, 8+teltonika.MaxFTMQTTPacketSize+4) // largest TCP packet the decoder accepts
 	reader := bufio.NewReader(conn)
 	for {
 		if !updateReadDeadline() {
@@ -221,7 +222,7 @@ func (r *TCPServer) handleConnection(conn net.Conn) {
 
 		peek, err := reader.Peek(1)
 		if err != nil {
-			if !errors.Is(err, net.ErrClosed) {
+			if !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.EOF) {
 				logger.Error.Printf("[%s]: read error (%v)", logKey, err)
 			}
 			return

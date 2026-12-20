@@ -115,8 +115,8 @@ type IOElement struct {
 }
 
 type Message struct {
-	Timestamp uint32      `json:"timestamp,omitempty"` // if codec is 13 or 15 else 0
-	Type      MessageType `json:"type"`                // may contain an arbitrary value if codec is 15
+	Timestamp uint32      `json:"timestamp,omitempty"` // if codec is 13, 15 or 17 else 0 (UNIX seconds)
+	Type      MessageType `json:"type"`                // may contain an arbitrary value if codec is 15 or 17
 	Imei      string      `json:"imei,omitempty"`      // if codec is 14 or 15 else ""
 	Text      string      `json:"text"`
 	GNSS      *GNSS       `json:"gnss,omitempty"` // if codec is 17 else nil
@@ -285,7 +285,8 @@ func DecodeTCPFromReader(input io.Reader, config ...*DecodeConfig) ([]byte, *Dec
 
 // DecodeTCPFromReaderBuf
 // decode (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec) tcp packet from io.Reader
-// writes the read bytes to readBytes buffer (max packet size 1280 bytes)
+// writes the read bytes to readBytes buffer, which must hold 8 + 'Data Field Length' + 4 bytes
+// (8+MaxFTMQTTPacketSize+4 holds any packet the default limit accepts)
 // returns the number of bytes read and decoded packet or an error
 func DecodeTCPFromReaderBuf(input io.Reader, readBytes []byte, config ...*DecodeConfig) (int, *DecodedTCP, error) {
 	if len(config) > 1 {
@@ -337,7 +338,8 @@ func DecodeUDPFromReader(input io.Reader, config ...*DecodeConfig) ([]byte, *Dec
 
 // DecodeUDPFromReaderBuf
 // decode (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec) udp packet from io.Reader
-// writes read bytes to readBytes slice (max packet size 1280 bytes)
+// writes read bytes to readBytes slice, which must hold 2 + the UDP length field
+// (2+MaxAVLPacketSize holds any packet the default limit accepts)
 // returns the number of bytes read and decoded packet or an error
 func DecodeUDPFromReaderBuf(input io.Reader, readBytes []byte, config ...*DecodeConfig) (int, *DecodedUDP, error) {
 	if len(config) > 1 {
@@ -1155,9 +1157,9 @@ func encodeUDPInternal(imei string, packetId uint16, avlPacketId uint8, packet *
 		}
 	}
 
-	// Maximum AVL packet size is 1280 bytes.
-	if dataSize > 1280 {
-		return nil, fmt.Errorf("maximum AVL packet size is 1280 bytes. Estimated size is equal to %v bytes", dataSize)
+	// Teltonika's UDP limit is MaxAVLPacketSize (the 3000-byte FT MQTT limit is TCP only).
+	if dataSize > MaxAVLPacketSize {
+		return nil, errorf(ErrPacketTooLarge, "maximum AVL packet size is %v bytes. Estimated size is equal to %v bytes", MaxAVLPacketSize, dataSize)
 	}
 
 	buf := make([]byte, dataSize)

@@ -9,7 +9,13 @@ Entries are newest first. Version headings match GitHub release tags.
 
 Unreleased
 ----------
-(none)
+- Docs: Codec 17 listed wherever supported codecs are named; Message comments cover Codec 17;
+  buffer-size comments match the 3000 (TCP) / 1280 (UDP) limits; README example output and
+  examples/README.md log regenerated from real runs; benchmark note uses the keyed
+  DecodeConfig literal
+- UDP encoder returns ErrPacketTooLarge (was an untyped error) and uses MaxAVLPacketSize
+- examples: TCP server buffer holds 3000-byte FT packets; a normal disconnect is no longer
+  logged as an error; UDP server buffer sized from MaxAVLPacketSize
 
 v1.0.7 — 2026-12-20
 -------------------

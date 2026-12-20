@@ -208,7 +208,7 @@ Frame #0
     Speed: 0km/h
     Battery Voltage: 4.064V
     Battery Current: 0.283A
-    Active GSM Operator: 24603
+    GSM operator code: 24603
 Frame #1
     Beacon: 11213102030405060708090a0b0c0d0e0f104545010abc212102030405060708090a0b0c0d0e0f10020b010aad
 ```
@@ -325,7 +325,8 @@ func DecodeUDPFromReader(input io.Reader, config ...*DecodeConfig) ([]byte, *Dec
 
 // DecodeUDPFromReaderBuf
 // decode (8, 8 extended, 16, 12, 13, 14, 15 or 17 codec) udp packet from io.Reader
-// writes read bytes to readBytes slice (max packet size 1280 bytes)
+// writes read bytes to readBytes slice, which must hold 2 + the UDP length field
+// (2+MaxAVLPacketSize holds any packet the default limit accepts)
 // returns the number of bytes read and decoded packet or an error
 func DecodeUDPFromReaderBuf(input io.Reader, readBytes []byte, config ...*DecodeConfig) (int, *DecodedUDP, error)
 
@@ -454,7 +455,7 @@ PASS
 ok      github.com/sappsys/teltonika     22.685s
 ```
 
-As you can see from the results, passing the `&teltonika.DecodeConfig{teltonika.OnReadBuffer}`
+As you can see from the results, passing the `&teltonika.DecodeConfig{IoElementsAlloc: teltonika.OnReadBuffer}`
 parameter to the Decode* function noticeably speeds them up, but this prevents the
 garbage collector from removing the byte array from which the packet
 was read until all references to it (Packet->Data->Elements->Value) are removed,
